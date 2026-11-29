@@ -14,11 +14,35 @@ interface Results {
   hoursPerYear: number;
 }
 
+const API_BASE: string =
+  import.meta.env.VITE_API_URL ?? 'https://roi-calculator-backend-qbbd.onrender.com';
+
 const trackEvent = (eventName: string, eventParams: Record<string, any> = {}) => {
   if (window.gtag) {
     window.gtag('event', eventName, eventParams);
   }
 };
+
+const currency = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  maximumFractionDigits: 0,
+});
+const formatMoney = (n: number) => currency.format(n);
+const formatNumber = (n: number) => n.toLocaleString('en-US', { maximumFractionDigits: 1 });
+
+// Returns an error message, or '' when the form is valid.
+function validateForm(email: string, f: { taskName: string; industry: string; employees: string; hoursPerWeek: string; hourlyRate: string }): string {
+  if (!email.trim() || !f.taskName.trim() || !f.industry || !f.hourlyRate.trim() || !f.employees.trim()) {
+    return 'Please fill in all fields before submitting.';
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return 'Please enter a valid email address.';
+  const employees = Number(f.employees);
+  if (!Number.isInteger(employees) || employees < 1) return 'Employees must be a whole number of 1 or more.';
+  const rate = Number(f.hourlyRate);
+  if (!Number.isFinite(rate) || rate <= 0) return 'Hourly rate must be greater than 0.';
+  return '';
+}
 
 function App() {
   const [step, setStep] = useState<'calculator' | 'results'>('calculator');
@@ -31,23 +55,26 @@ function App() {
     hourlyRate: '',
   });
   const [results, setResults] = useState<Results | null>(null);
+  const [emailSent, setEmailSent] = useState(true);
   const [loading, setLoading] = useState(false);
   const [validationError, setValidationError] = useState('');
 
   const handleCalculatorSubmit = async () => {
-    if (!email || !formData.taskName || !formData.industry || !formData.hourlyRate) {
-      setValidationError('Please fill in all fields before submitting.');
+    if (loading) return;
+    const problem = validateForm(email, formData);
+    if (problem) {
+      setValidationError(problem);
       return;
     }
     setValidationError('');
     setLoading(true);
     try {
-      const response = await fetch('https://roi-calculator-backend-qbbd.onrender.com/api/calculate-roi', {
+      const response = await fetch(`${API_BASE}/api/calculate-roi`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          email,
-          taskName: formData.taskName,
+          email: email.trim(),
+          taskName: formData.taskName.trim(),
           industry: formData.industry,
           employees: formData.employees,
           hoursPerWeek: formData.hoursPerWeek,
@@ -56,13 +83,19 @@ function App() {
       });
 
       if (!response.ok) {
+        // Surface the server's validation message (400s); hide internals otherwise.
+        const body = await response.json().catch(() => null);
+        if (response.status === 400 && body?.error) {
+          setValidationError(body.error);
+          return;
+        }
         throw new Error('Failed to calculate ROI');
       }
 
       const data = await response.json();
 
+      // No email/PII in analytics events.
       trackEvent('calculation_completed', {
-        email: email,
         task_name: formData.taskName,
         industry: formData.industry,
         employees: formData.employees,
@@ -71,6 +104,7 @@ function App() {
       });
 
       setResults(data.data);
+      setEmailSent(data.emailSent !== false);
       setStep('results');
     } catch (error) {
       console.error('Error calculating ROI:', error);
@@ -232,10 +266,10 @@ function App() {
             <div style={{background: 'rgba(255, 255, 255, 0.05)', backdropFilter: 'blur(10px)', border: '2px solid #40E0D0', borderRadius: '16px', padding: '32px', textAlign: 'center'}}>
               <div style={{color: '#a8b8d0', fontSize: '14px', fontWeight: '600', marginBottom: '8px'}}>ANNUAL COST</div>
               <div style={{fontSize: '56px', fontWeight: 'bold', color: '#40E0D0', marginBottom: '8px'}}>
-                ${results.yearlyLoss.toLocaleString()}
+                {formatMoney(results.yearlyLoss)}
               </div>
               <div style={{color: '#fff', fontSize: '16px'}}>
-                That's {results.hoursPerYear} hours per year wasted
+                That's {formatNumber(results.hoursPerYear)} hours per year wasted
               </div>
             </div>
 
@@ -243,13 +277,13 @@ function App() {
               <div style={{background: 'rgba(255, 255, 255, 0.05)', backdropFilter: 'blur(10px)', border: '1px solid rgba(64, 224, 208, 0.2)', borderRadius: '16px', padding: '24px', textAlign: 'center'}}>
                 <div style={{color: '#a8b8d0', fontSize: '13px', marginBottom: '8px'}}>MONTHLY</div>
                 <div style={{fontSize: '32px', fontWeight: 'bold', color: '#fff'}}>
-                  ${results.monthlyLoss.toLocaleString()}
+                  {formatMoney(results.monthlyLoss)}
                 </div>
               </div>
               <div style={{background: 'rgba(255, 255, 255, 0.05)', backdropFilter: 'blur(10px)', border: '1px solid rgba(64, 224, 208, 0.2)', borderRadius: '16px', padding: '24px', textAlign: 'center'}}>
                 <div style={{color: '#a8b8d0', fontSize: '13px', marginBottom: '8px'}}>WEEKLY</div>
                 <div style={{fontSize: '32px', fontWeight: 'bold', color: '#fff'}}>
-                  ${results.weeklyLoss.toLocaleString()}
+                  {formatMoney(results.weeklyLoss)}
                 </div>
               </div>
             </div>
@@ -267,8 +301,7 @@ function App() {
               href="https://bayoubiz.systeme.io/c8ac11b7"
               target="_blank"
               rel="noopener noreferrer"
-              onClick={() => trackEvent('booking_clicked', { 
-                email: email,
+              onClick={() => trackEvent('booking_clicked', {
                 roi_calculated: 'yes',
                 yearly_loss: results.yearlyLoss
               })}
@@ -293,7 +326,7 @@ function App() {
               No sales pitch. Just a real conversation about your automation options.
             </p>
             <a
-              href={`/report.html?task=${encodeURIComponent(formData.taskName)}&monthly=${Math.round(results.monthlyLoss)}&yearly=${Math.round(results.yearlyLoss)}&hours=${results.hoursPerYear}&weekly=${Math.round(results.weeklyLoss)}`}
+              href={`/report.html?task=${encodeURIComponent(formData.taskName)}&monthly=${Math.round(results.monthlyLoss)}&yearly=${Math.round(results.yearlyLoss)}&hours=${Math.round(results.hoursPerYear)}&weekly=${Math.round(results.weeklyLoss)}`}
               style={{display: 'inline-block', marginTop: '16px', padding: '16px 40px', background: 'transparent', color: '#40E0D0', fontSize: '16px', fontWeight: 'bold', border: '2px solid #40E0D0', textDecoration: 'none', borderRadius: '12px'}}
             >
               📄 View Your Full AI Automation Report →
@@ -307,22 +340,21 @@ function App() {
             <button
               onClick={async () => {
                 try {
-                  const response = await fetch('https://roi-calculator-backend-qbbd.onrender.com/api/generate-pdf', {
+                  const response = await fetch(`${API_BASE}/api/generate-pdf`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                      email,
-                      taskName: formData.taskName,
+                      email: email.trim(),
+                      taskName: formData.taskName.trim(),
                       industry: formData.industry,
                       employees: formData.employees,
                       hoursPerWeek: formData.hoursPerWeek,
                       hourlyRate: formData.hourlyRate,
-                      weeklyLoss: results.weeklyLoss,
-                      monthlyLoss: results.monthlyLoss,
-                      yearlyLoss: results.yearlyLoss,
                     }),
                   });
-                  
+
+                  if (!response.ok) throw new Error(`PDF request failed (${response.status})`);
+
                   const blob = await response.blob();
                   const url = window.URL.createObjectURL(blob);
                   const a = document.createElement('a');
@@ -330,8 +362,9 @@ function App() {
                   a.download = 'ROI_Report.pdf';
                   document.body.appendChild(a);
                   a.click();
-                  window.URL.revokeObjectURL(url);
                   document.body.removeChild(a);
+                  // Revoking immediately cancels the download in some mobile browsers.
+                  setTimeout(() => window.URL.revokeObjectURL(url), 10000);
                   
                   trackEvent('pdf_downloaded');
                 } catch (error) {
@@ -358,7 +391,9 @@ function App() {
           {/* Email Confirmation */}
           <div style={{textAlign: 'center', marginTop: '32px', padding: '24px', background: 'rgba(255, 255, 255, 0.05)', borderRadius: '12px', border: '1px solid rgba(64, 224, 208, 0.1)'}}>
             <p style={{color: '#a8b8d0', fontSize: '14px', margin: 0}}>
-              📧 Your ROI report has been sent to <strong style={{color: '#40E0D0'}}>{email}</strong>
+              {emailSent
+                ? <>📧 Your ROI report has been sent to <strong style={{color: '#40E0D0'}}>{email}</strong></>
+                : <>We couldn't email your report to <strong style={{color: '#40E0D0'}}>{email}</strong> — use the download button above.</>}
             </p>
           </div>
         </div>
