@@ -667,16 +667,19 @@
   const weekly  = params.get('weekly')  || null;
 
   function fmt(n) {
-    return '$' + parseInt(n).toLocaleString();
+    return '$' + parseInt(n, 10).toLocaleString('en-US');
   }
 
-  if (monthly && yearly && hours) {
+  // URL params are untrusted: only accept plain non-negative integers for the numeric values.
+  const isNum = (v) => /^\d{1,12}$/.test(v || '');
+
+  if (isNum(monthly) && isNum(yearly) && isNum(hours)) {
     // Replace hero stats
     document.querySelectorAll('.stat-num')[0].textContent = fmt(monthly);
     document.querySelectorAll('.stat-label')[0].innerHTML = 'your firm loses<br/>every month';
     document.querySelectorAll('.stat-num')[1].textContent = fmt(yearly);
     document.querySelectorAll('.stat-label')[1].innerHTML = 'lost every<br/>year';
-    document.querySelectorAll('.stat-num')[2].textContent = hours;
+    document.querySelectorAll('.stat-num')[2].textContent = parseInt(hours, 10).toLocaleString('en-US');
     document.querySelectorAll('.stat-label')[2].innerHTML = 'hours wasted<br/>per year';
 
     // Replace hero headline
@@ -696,8 +699,14 @@
     // Add task context to intro
     const introParas = document.querySelectorAll('.intro-text');
     if (introParas[0]) {
-      introParas[0].innerHTML =
-        `You told us your team spends significant time on <strong>${task}</strong>. That's just one workflow. Most accounting firms have five or more just like it — and they're all automatable.`;
+      // Build with DOM nodes: `task` comes from the URL and must never be parsed as HTML (XSS).
+      const strong = document.createElement('strong');
+      strong.textContent = task.slice(0, 200);
+      introParas[0].replaceChildren(
+        document.createTextNode('You told us your team spends significant time on '),
+        strong,
+        document.createTextNode(". That's just one workflow. Most accounting firms have five or more just like it — and they're all automatable.")
+      );
     }
   }
 

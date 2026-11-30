@@ -1,9 +1,10 @@
 import express from 'express';
 import cors from 'cors';
 import sgMail from '@sendgrid/mail';
-import PDFDocument from 'pdfkit';
 import { google } from 'googleapis';
 import dotenv from 'dotenv';
+import { validateRoiInput, calculateRoi } from './lib/roi.js';
+import { generateROIPDF } from './lib/pdf.js';
 
 dotenv.config();
 
@@ -67,62 +68,6 @@ async function saveToGoogleSheets(data) {
   }
 }
 
-// Generate PDF
-function generateROIPDF(data) {
-  return new Promise((resolve, reject) => {
-    const doc = new PDFDocument();
-    const chunks = [];
-
-    doc.on('data', (chunk) => chunks.push(chunk));
-    doc.on('end', () => resolve(Buffer.concat(chunks)));
-    doc.on('error', reject);
-
-    // Header
-    doc.fontSize(24).font('Helvetica-Bold').text('Bayou Bros', { align: 'center' });
-    doc.fontSize(12).font('Helvetica').text('ROI Calculation Report', { align: 'center' });
-    doc.moveDown();
-
-    // Separator
-    doc.moveTo(50, doc.y).lineTo(550, doc.y).stroke().moveDown();
-
-    // Date
-    doc.fontSize(10).text(`Generated: ${new Date().toLocaleDateString()}`, { align: 'right' });
-    doc.moveDown();
-
-    // Your Information
-    doc.fontSize(14).font('Helvetica-Bold').text('Your Information', { underline: true });
-    doc.fontSize(12).font('Helvetica').text(`Email: ${data.email}`);
-    doc.text(`Task: ${data.taskName}`);
-    doc.text(`Industry: ${data.industry}`);
-    doc.text(`Employees: ${data.employees}`);
-    doc.text(`Hours per Week: ${data.hoursPerWeek}`);
-    doc.text(`Hourly Rate: $${parseFloat(data.hourlyRate).toFixed(2)}`);
-    doc.moveDown();
-
-    // Results
-    doc.fontSize(14).font('Helvetica-Bold').text('Your Financial Loss', { underline: true });
-    doc.fontSize(12).font('Helvetica');
-    doc.text(`Weekly Loss: $${data.weeklyLoss.toFixed(2)}`, { color: '#d32f2f' });
-    doc.text(`Monthly Loss: $${data.monthlyLoss.toFixed(2)}`, { color: '#d32f2f' });
-    doc.text(`Yearly Loss: $${data.yearlyLoss.toFixed(2)}`, { color: '#d32f2f', fontSize: 16 });
-    doc.moveDown();
-
-    // Next Steps
-    doc.fontSize(14).font('Helvetica-Bold').text('Next Steps', { underline: true });
-    doc.fontSize(12)
-      .font('Helvetica')
-      .text('1. Review this report to understand your operational costs', { align: 'left' });
-    doc.text('2. Reach out to our team to discuss AI automation solutions', { align: 'left' });
-    doc.text('3. Get a custom implementation plan tailored to your business', { align: 'left' });
-    doc.moveDown();
-
-    // Footer
-    doc.fontSize(10).text('Contact us: bayoubros@example.com | www.bayoubros.com', { align: 'center' });
-
-    doc.end();
-  });
-}
-
 // Send email with PDF attachment
 async function sendEmailWithPDF(email, data, pdfBuffer) {
   const htmlBody = `
@@ -143,7 +88,9 @@ async function sendEmailWithPDF(email, data, pdfBuffer) {
   if (process.env.GMAIL_REFRESH_TOKEN) {
     const gmail = google.gmail({ version: 'v1', auth: oauth2Client });
     const boundary = 'boundary_bayoubros';
-    const pdfBase64 = pdfBuffer.toString('base64');
+    const wrap76 = (b64) => b64.match(/.{1,76}/g).join('\r\n');
+    const htmlBase64 = wrap76(Buffer.from(htmlBody, 'utf8').toString('base64'));
+    const pdfBase64 = wrap76(pdfBuffer.toString('base64'));
 
     const rawMessage = [
       `To: ${email}`,
@@ -154,8 +101,9 @@ async function sendEmailWithPDF(email, data, pdfBuffer) {
       ``,
       `--${boundary}`,
       `Content-Type: text/html; charset="UTF-8"`,
+      `Content-Transfer-Encoding: base64`,
       ``,
-      htmlBody,
+      htmlBase64,
       `--${boundary}`,
       `Content-Type: application/pdf; name="ROI_Report.pdf"`,
       `Content-Transfer-Encoding: base64`,
@@ -163,7 +111,7 @@ async function sendEmailWithPDF(email, data, pdfBuffer) {
       ``,
       pdfBase64,
       `--${boundary}--`,
-    ].join('\n');
+    ].join('\r\n');
 
     const encoded = Buffer.from(rawMessage).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     await gmail.users.messages.send({ userId: 'me', requestBody: { raw: encoded } });
@@ -186,33 +134,11 @@ async function sendEmailWithPDF(email, data, pdfBuffer) {
 // API endpoint to calculate and save ROI
 app.post('/api/calculate-roi', async (req, res) => {
   try {
-    const { email, taskName, industry, employees, hoursPerWeek, hourlyRate } = req.body;
+    const parsed = validateRoiInput(req.body);
+    if (!parsed.ok) return res.status(400).json({ error: parsed.error });
 
-    // Validate input
-    if (!email || !taskName || !industry || !employees || !hoursPerWeek || !hourlyRate) {
-      return res.status(400).json({ error: 'Missing required fields' });
-    }
-
-    // Calculate ROI
-    const hours = parseFloat(hoursPerWeek);
-    const numEmployees = parseFloat(employees);
-    const rate = parseFloat(hourlyRate);
-
-    const weeklyLoss = hours * numEmployees * rate;
-    const monthlyLoss = weeklyLoss * 4.33;
-    const yearlyLoss = monthlyLoss * 12;
-
-    const data = {
-      email,
-      taskName,
-      industry,
-      employees,
-      hoursPerWeek,
-      hourlyRate,
-      weeklyLoss,
-      monthlyLoss,
-      yearlyLoss,
-    };
+    const results = calculateRoi(parsed.values);
+    const data = { ...parsed.values, ...results };
 
     // Save to Google Sheets (optional - won't fail if not configured)
     try {
@@ -225,52 +151,36 @@ app.post('/api/calculate-roi', async (req, res) => {
     const pdfBuffer = await generateROIPDF(data);
 
     // Send email with PDF (optional - won't fail if email service is down)
+    let emailSent = false;
     try {
-      await sendEmailWithPDF(email, data, pdfBuffer);
+      await sendEmailWithPDF(data.email, data, pdfBuffer);
+      emailSent = true;
     } catch (error) {
       console.warn('Warning: Could not send email:', error.message);
     }
 
-    res.json({
-      success: true,
-      data: {
-        weeklyLoss,
-        monthlyLoss,
-        yearlyLoss,
-        hoursPerYear: hours * numEmployees * 52,
-      },
-    });
+    res.json({ success: true, emailSent, data: results });
   } catch (error) {
     console.error('Error in /api/calculate-roi:', error);
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
-// API endpoint to get PDF for download
+// API endpoint to get PDF for download.
+// Figures are recomputed from the inputs, never taken from the client.
 app.post('/api/generate-pdf', async (req, res) => {
   try {
-    const { email, taskName, industry, employees, hoursPerWeek, hourlyRate, weeklyLoss, monthlyLoss, yearlyLoss } = req.body;
+    const parsed = validateRoiInput(req.body);
+    if (!parsed.ok) return res.status(400).json({ error: parsed.error });
 
-    const data = {
-      email,
-      taskName,
-      industry,
-      employees,
-      hoursPerWeek,
-      hourlyRate,
-      weeklyLoss,
-      monthlyLoss,
-      yearlyLoss,
-    };
-
-    const pdfBuffer = await generateROIPDF(data);
+    const pdfBuffer = await generateROIPDF({ ...parsed.values, ...calculateRoi(parsed.values) });
 
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', 'attachment; filename="ROI_Report.pdf"');
     res.send(pdfBuffer);
   } catch (error) {
     console.error('Error generating PDF:', error);
-    res.status(500).json({ error: error.message });
+    res.status(500).json({ error: 'Internal server error' });
   }
 });
 
